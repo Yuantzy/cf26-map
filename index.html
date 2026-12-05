@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0a0c16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CF26 Booths">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>CF2026 Booth Finder</title>
+<style>
+:root{--bg:#eef1f7;--panel:#fff;--ink:#0d1020;--mut:#5a6075;--line:#d9deea;--acc:#ff5a1f;--mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--bg:#0a0c16;--panel:#141829;--ink:#eef0fa;--mut:#9aa1bb;--line:#262b42;--acc:#ff7a45}}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+body{display:grid;place-items:center;padding:20px;box-sizing:border-box;background:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--mut) 22%,transparent) 1px,transparent 1.5px) 0 0/22px 22px,var(--bg)}
+form{width:100%;max-width:360px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:28px 24px;box-shadow:0 12px 40px rgb(0 0 0/.15)}
+.wm{display:inline-block;font:900 26px/1 var(--mono);letter-spacing:-.04em;background:var(--ink);color:var(--bg);padding:6px 9px 5px;border-radius:10px}.wm i{font-style:normal;color:var(--acc)}
+h1{font-size:18px;margin:16px 0 4px}p{margin:0 0 18px;color:var(--mut);font-size:14px}
+input[type=password]{width:100%;box-sizing:border-box;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:inherit;font-size:16px}
+label{display:flex;gap:8px;align-items:center;margin:12px 0 18px;font-size:14px;color:var(--mut)}
+button{width:100%;padding:12px;border:0;border-radius:12px;background:var(--ink);color:var(--bg);font:inherit;font-weight:700;cursor:pointer}
+button:disabled{opacity:.6;cursor:progress}
+#msg{min-height:20px;margin:12px 0 0;font-size:14px;color:var(--acc)}
+</style>
+</head>
+<body>
+<form id="f" autocomplete="off">
+ <span class="wm">CF<i>26</i></span>
+ <h1>Booth Finder</h1>
+ <p>Enter your key to unlock. Works offline after the first unlock.</p>
+ <input type="password" id="k" aria-label="Key" placeholder="Key" required autofocus>
+ <label><input type="checkbox" id="rem"> Remember on this device</label>
+ <button id="go">Unlock</button>
+ <div id="msg" role="status" aria-live="polite"></div>
+</form>
+<script>
+(()=>{// private scope: the app written in later shares this window's globals
+const VER='mxanfrau',$=id=>document.getElementById(id),te=new TextEncoder(),td=new TextDecoder();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(location.hash==='#lock'){localStorage.removeItem('cf26:key');history.replaceState(null,'',location.pathname)}
+let buf=null;
+const payload=async()=>buf||(buf=new Uint8Array(await (await fetch('payload.bin?v='+VER)).arrayBuffer()));
+const b64=u=>btoa(String.fromCharCode(...u)),ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+// payload.bin = "CF27" | u32 header length | header JSON {id, slots:[{salt,iv,w,exp}]} | iv(12) | ciphertext
+const parse=b=>{const n=new DataView(b.buffer).getUint32(4,true),hdr=JSON.parse(td.decode(b.subarray(8,8+n)));return{hdr,iv:b.subarray(8+n,20+n),ct:b.subarray(20+n)}};
+const expired=exp=>exp&&Date.now()>exp;
+// shortcut: expiry is checked against this device's clock; real cut-off = re-encrypt without the temp key and push
+async function openSlot(pass,s){const k=await crypto.subtle.importKey('raw',te.encode(pass),'PBKDF2',false,['deriveKey']);
+ const kek=await crypto.subtle.deriveKey({name:'PBKDF2',salt:ub64(s.salt),iterations:600000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['decrypt']);
+ return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:ub64(s.iv),additionalData:te.encode(String(s.exp))},kek,ub64(s.w)))}
+async function unlock(master,p){
+ const key=await crypto.subtle.importKey('raw',master,'AES-GCM',false,['decrypt']);
+ const pt=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:p.iv},key,p.ct));
+ const n=new DataView(pt.buffer).getUint32(0,true),idx=JSON.parse(td.decode(pt.subarray(4,4+n))),o=4+n;
+ const map={};for(const[q,[s,l]]of Object.entries(idx.imgs))map[q]=URL.createObjectURL(new Blob([pt.subarray(o+s,o+s+l)],{type:'image/webp'}));
+ const html=td.decode(pt.subarray(o+idx.html[0],o+idx.html[0]+idx.html[1])).replace(/img\/(?:av|f|cat|ev)\/[\w.\-]+\.webp/g,m=>map[m]||m);
+ window.CF26_OV=idx.ov||{};// admin edits (events, booth notes)
+ window.CF26_BUNDLE={master,hdr:p.hdr,idx,rest:pt.subarray(o)};// lets the admin panel re-encrypt without re-downloading
+ document.open();document.write(html);document.close();
+}
+const fmt=t=>new Date(t).toLocaleString([], {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+// remembered key: the master key + which build it belongs to + the expiry of the key that unlocked it
+(async()=>{const s=JSON.parse(localStorage.getItem('cf26:key')||'null');if(!s)return;
+ if(expired(s.exp)){localStorage.removeItem('cf26:key');$('msg').textContent='Your temporary access ended '+fmt(s.exp)+'.';return}
+ $('msg').textContent='Unlocking…';
+ try{const p=parse(await payload());if(p.hdr.id!==s.id)throw 0;await unlock(ub64(s.k),p)}
+ catch{localStorage.removeItem('cf26:key');$('msg').textContent='Saved key no longer works. Enter the current key.'}})();
+$('f').onsubmit=async e=>{e.preventDefault();$('go').disabled=true;$('msg').textContent='Unlocking…';
+ let p;try{p=parse(await payload())}catch{$('go').disabled=false;$('msg').textContent='Could not load the data. Connect once, then it works offline.';return}
+ for(const s of p.hdr.slots){let master;try{master=await openSlot($('k').value,s)}catch{continue}
+  if(expired(s.exp)){$('go').disabled=false;$('msg').textContent='This temporary key expired '+fmt(s.exp)+'.';return}
+  if($('rem').checked)localStorage.setItem('cf26:key',JSON.stringify({id:p.hdr.id,k:b64(master),exp:s.exp}));
+  if(s.exp)$('msg').textContent='Temporary access until '+fmt(s.exp);
+  return unlock(master,p)}
+ localStorage.removeItem('cf26:key');$('go').disabled=false;$('msg').textContent='Wrong key.'};
+})();
+</script>
+</body>
+</html>
