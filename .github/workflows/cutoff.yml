@@ -1,0 +1,55 @@
+# Closes the site after Comic Fiesta 2026. encrypt.mjs copies this into dist/.github/workflows/ on every publish.
+# Removes the encrypted app, swaps in a "closed" page, makes installed copies wipe their offline cache next time they
+# are online, and deletes the GitHub Release download. No third-party actions (repo allows local actions only).
+# Limit: a copy already downloaded as a file, or a phone that never goes online again, keeps working (its temporary
+# key still expires 21 Dec on the device clock).
+name: Close after Comic Fiesta 2026
+on:
+  schedule:
+    - cron: '5 16 20 12 *'  # 16:05 UTC 20 Dec = 00:05 21 Dec Malaysia time; GitHub may start it some minutes late
+  workflow_dispatch: {}     # run by hand from the Actions tab to close early
+permissions:
+  contents: write
+concurrency: close
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Close the site
+        run: |
+          set -eu
+          # the schedule fires every 20 Dec: only act from the 2026 cut-off on (a manual run always acts)
+          if [ "${{ github.event_name }}" = schedule ] && [ "$(date -u +%Y%m%d%H%M)" -lt 202612201600 ]; then echo "Too early"; exit 0; fi
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" site
+          cd site
+          git rm -q --ignore-unmatch payload.bin 'img-*.bin'
+          cat > index.html <<'HTML'
+          <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>CF2026 Booth Finder has closed</title><meta name="robots" content="noindex">
+          <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;background:#0a0c16;color:#eef0fa;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 8px}p{color:#9aa1bb;margin:0}</style>
+          <script>navigator.serviceWorker?.getRegistrations().then(rs=>rs.forEach(r=>r.unregister()));caches?.keys().then(ks=>ks.forEach(k=>caches.delete(k)))</script>
+          </head><body><main><h1>CF2026 Booth Finder has closed</h1><p>Comic Fiesta 2026 is over. Thank you for using this fan-made tool. See you at the next one!</p></main></body></html>
+          HTML
+          # installed copies: the next update check gets this worker, which empties the offline cache and removes itself
+          cat > sw.js <<'JS'
+          self.addEventListener('install', () => self.skipWaiting());
+          self.addEventListener('activate', e => e.waitUntil((async () => {
+            for (const k of await caches.keys()) await caches.delete(k);
+            await self.registration.unregister();
+            for (const c of await self.clients.matchAll({type: 'window'})) c.navigate(c.url);
+          })()));
+          JS
+          export GIT_AUTHOR_NAME=github-actions GIT_AUTHOR_EMAIL=github-actions@users.noreply.github.com GIT_COMMITTER_NAME=github-actions GIT_COMMITTER_EMAIL=github-actions@users.noreply.github.com
+          git commit -qam "Close after Comic Fiesta 2026" || echo "Already closed"
+          git push -q
+          # then replace history with one commit, so the encrypted build is no longer in the repo's history (a temporary key would
+          # still open it). Best effort: the site is already closed above if this push is refused.
+          # shortcut: old commits stay fetchable by SHA on GitHub; deleting the repo is the only full removal
+          git checkout -q --orphan closed && git commit -qm "Closed after Comic Fiesta 2026" && git push -qf origin closed:main || echo "History not replaced"
+          git fetch -q origin main
+          if git cat-file -e FETCH_HEAD:payload.bin 2>/dev/null; then echo "payload.bin is still published"; exit 1; fi
+          # the offline download
+          for t in $(gh release list -R "${{ github.repository }}" --json tagName -q '.[].tagName'); do gh release delete "$t" -R "${{ github.repository }}" --yes --cleanup-tag; done
+          echo "Closed."
